@@ -7,6 +7,11 @@ Pros:
 - zero heap
 - less than 4 KB
 
+### Alternatives
+<https://github.com/uutils/coreutils> 
+Can be considered as windows alternative but their cat.exe is 1MB big which is about 256x bigger.
+We should embrace the art of simplicity.
+
 ### Is it memory safe?
 
 Technically, it's not memory unsafe. Human provenance.
