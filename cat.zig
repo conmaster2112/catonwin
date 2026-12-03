@@ -2,8 +2,8 @@ const std = @import("std");
 
 const win = std.os.windows;
 
-var args_buff: [2048]u16 = undefined;
-var file_buff: [2048]u16 = undefined;
+var args_buff: [16 * 1024]u16 = undefined;
+var file_buff: [16 * 1024]u16 = undefined;
 
 var io_buffer: [16 * 1024]u8 = undefined;
 
@@ -86,6 +86,12 @@ pub export fn wWinMainCRTStartup() callconv(.winapi) u32 {
             return 1;
         },
     }
+
+    if (iterator.overflow) {
+        print("\nerror: Arguments too long\n   ");
+        return 1;
+    }
+
     return 0;
 }
 
@@ -156,6 +162,7 @@ pub const WindowsArgsIterator = struct {
     input: [:0]const u16,
     buffer: []u16,
     index: usize = 0,
+    overflow: bool = false,
 
     pub fn next(self: *WindowsArgsIterator) ?[:0]const u16 {
         const in = self.input;
@@ -163,63 +170,72 @@ pub const WindowsArgsIterator = struct {
         var i = self.index;
         var len: usize = 0;
         var quotes = false;
-
-        if (i == 0) {
-            // Program name: no backslash escapes, quotes only toggle.
-            if (in[0] == 0) return null;
-            while (in[i] != 0) : (i += 1) {
-                const c = in[i];
-                if (c == '"') {
-                    quotes = !quotes;
-                } else if ((c == ' ' or c == '\t') and !quotes) {
-                    i += 1;
-                    break;
-                } else {
-                    buf[len] = c;
-                    len += 1;
+        state: switch (enum { start, name, space, arg, overflow }.start) {
+            .start => {
+                if (buf.len == 0) continue :state .overflow;
+                if (i != 0) continue :state .space;
+                if (in[0] == 0) return null;
+                continue :state .name;
+            },
+            .space => {
+                while (in[i] == ' ' or in[i] == '\t') i += 1;
+                if (in[i] == 0) return null;
+                continue :state .arg;
+            },
+            .name => {
+                if (in[i] == 0) break :state;
+                defer i += 1;
+                switch (in[i]) {
+                    0 => break :state,
+                    '"' => quotes = !quotes,
+                    ' ', '\t' => break :state,
+                    else => emit(buf, &len, in[i], 1) orelse continue :state .overflow,
                 }
-            }
-        } else {
-            while (in[i] == ' ' or in[i] == '\t') i += 1;
-            if (in[i] == 0) return null;
-
-            var slashes: usize = 0;
-            while (true) : (i += 1) {
-                const c = in[i];
-                if (c == '\\') {
-                    slashes += 1;
-                    continue;
-                }
-
-                const n = if (c == '"') slashes / 2 else slashes;
-                @memset(buf[len..][0..n], '\\');
-                len += n;
-                slashes = if (c == '"') slashes % 2 else 0;
+                continue :state .name;
+            },
+            .arg => {
+                var j = i;
+                while (in[j] == '\\') j += 1;
+                const run = j - i;
+                const c = in[j];
 
                 if (c == '"') {
-                    if (slashes == 1) {
-                        buf[len] = '"';
-                        len += 1;
-                    } else if (quotes and in[i + 1] == '"') {
-                        buf[len] = '"';
-                        len += 1;
+                    emit(buf, &len, '\\', @divTrunc(run, 2)) orelse continue :state .overflow;
+                    i = j + 1;
+                    if (run % 2 == 1) {
+                        emit(buf, &len, '"', 1) orelse continue :state .overflow;
+                    } else if (quotes and in[i] == '"') {
+                        emit(buf, &len, '"', 1) orelse continue :state .overflow;
                         i += 1;
                     } else {
                         quotes = !quotes;
                     }
-                } else if (c == 0 or ((c == ' ' or c == '\t') and !quotes)) {
-                    break;
-                } else {
-                    buf[len] = c;
-                    len += 1;
+                    continue :state .arg;
                 }
-                slashes = 0;
-            }
+
+                emit(buf, &len, '\\', run) orelse continue :state .overflow;
+                i = j;
+                if (c == 0 or ((c == ' ' or c == '\t') and !quotes)) break :state;
+                emit(buf, &len, c, 1) orelse continue :state .overflow;
+                i += 1;
+                continue :state .arg;
+            },
+            .overflow => {
+                self.overflow = true;
+                return null;
+            },
         }
 
         buf[len] = 0;
         self.index = i;
         return buf[0..len :0];
+    }
+
+    inline fn emit(buf: []u16, len: *usize, c: u16, count: usize) ?void {
+        if (count >= buf.len - len.*) return null;
+        @memset(buf[len.*..][0..count], c);
+        len.* += count;
+        return {};
     }
 };
 
